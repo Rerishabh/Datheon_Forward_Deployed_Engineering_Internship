@@ -1,1 +1,7 @@
-# Dependencies for Task 2: Enterprise Multi-Tenant RAG with RBAC
+# Phase 2: Security Foundation dependencies
+fastapi==0.168.3
+pydantic==2.14.4
+pydantic-settings==2.16.4
+PyJWT[crypto]==2.15.1
+pytest==9.2.0
+httpx==0.29.0
