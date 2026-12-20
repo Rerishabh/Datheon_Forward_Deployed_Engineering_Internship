@@ -46,6 +46,27 @@ def normalize_department(value: str) -> str:
     return dept
 
 
+def validate_clean_metadata(
+    value: dict[str, MetadataValue],
+) -> dict[str, MetadataValue]:
+    """Validate document metadata and reject reserved authorization keys."""
+    if len(value) > 20:
+        raise ValueError("metadata cannot contain more than 20 keys.")
+    cleaned: dict[str, MetadataValue] = {}
+    for k, v in value.items():
+        key = k.strip()
+        if not key or len(key) > 64:
+            raise ValueError("metadata keys must be 1 to 64 characters long.")
+        if key.lower() in _RESERVED_METADATA_KEYS:
+            raise ValueError(f"metadata key '{key}' is reserved.")
+        if isinstance(v, str) and len(v) > 512:
+            raise ValueError(
+                f"metadata string value for '{key}' exceeds 512 characters."
+            )
+        cleaned[key] = v
+    return cleaned
+
+
 def _validate_identifier(value: str, field_name: str) -> str:
     stripped = value.strip()
     if not stripped:
@@ -128,6 +149,7 @@ class DocumentIngestRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=256)
     content: str = Field(..., min_length=1, max_length=100_000)
     department: str = Field(..., min_length=1, max_length=64)
+    source_filename: Optional[str] = Field(default=None, min_length=1, max_length=256)
     metadata: dict[str, MetadataValue] = Field(default_factory=dict)
 
     @field_validator("title", "content")
@@ -136,6 +158,18 @@ class DocumentIngestRequest(BaseModel):
         if not value.strip():
             raise ValueError("Field must not be empty or whitespace.")
         return value
+
+    @field_validator("source_filename")
+    @classmethod
+    def validate_source_filename(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("source_filename must not be empty.")
+        if "/" in cleaned or "\\" in cleaned or ".." in cleaned:
+            raise ValueError("source_filename must not contain path separators.")
+        return cleaned
 
     @field_validator("department")
     @classmethod
@@ -147,21 +181,7 @@ class DocumentIngestRequest(BaseModel):
     def validate_metadata(
         cls, value: dict[str, MetadataValue]
     ) -> dict[str, MetadataValue]:
-        if len(value) > 20:
-            raise ValueError("metadata cannot contain more than 20 keys.")
-        cleaned: dict[str, MetadataValue] = {}
-        for k, v in value.items():
-            key = k.strip()
-            if not key or len(key) > 64:
-                raise ValueError("metadata keys must be 1 to 64 characters long.")
-            if key.lower() in _RESERVED_METADATA_KEYS:
-                raise ValueError(f"metadata key '{key}' is reserved.")
-            if isinstance(v, str) and len(v) > 512:
-                raise ValueError(
-                    f"metadata string value for '{key}' exceeds 512 characters."
-                )
-            cleaned[key] = v
-        return cleaned
+        return validate_clean_metadata(value)
 
 
 class DocumentQueryRequest(BaseModel):
