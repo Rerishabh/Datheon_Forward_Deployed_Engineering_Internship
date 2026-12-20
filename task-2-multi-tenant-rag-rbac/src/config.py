@@ -46,7 +46,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "development"
+    ENVIRONMENT: Literal["development", "test", "staging", "production"] = "production"
 
     JWT_ALGORITHM: str = "RS256"
     JWT_SECRET_KEY: Optional[SecretStr] = Field(default=None)

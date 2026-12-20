@@ -86,6 +86,7 @@ class SearchResult(BaseModel):
 
     chunk_id: str
     doc_id: str
+    tenant_id: Optional[str] = None
     text: str
     source_filename: str
     department: str
@@ -232,6 +233,7 @@ class TenantVectorStore:
             SearchResult(
                 chunk_id=rec.chunk_id,
                 doc_id=rec.doc_id,
+                tenant_id=rec.tenant_id,
                 text=rec.text,
                 source_filename=rec.source_filename,
                 department=rec.department,

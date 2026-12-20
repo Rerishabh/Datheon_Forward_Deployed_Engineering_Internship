@@ -6,7 +6,7 @@ import re
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -216,14 +216,99 @@ class Citation(BaseModel):
 
     model_config = ConfigDict(frozen=True, str_strip_whitespace=True)
 
-    document_id: str = Field(..., min_length=1, max_length=128)
-    title: str = Field(..., min_length=1, max_length=256)
+    doc_id: str = Field(..., min_length=1, max_length=128)
+    chunk_id: str = Field(..., min_length=1, max_length=256)
+    source_filename: str = Field(..., min_length=1, max_length=256)
     department: str = Field(..., min_length=1, max_length=64)
-    chunk_index: int = Field(..., ge=0)
-    score: float = Field(..., ge=0.0, le=1.0)
-    snippet: str = Field(..., min_length=1, max_length=1000)
+    excerpt: str = Field(..., min_length=1, max_length=1000)
+    score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_legacy_fields(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        updated = dict(data)
+        if "doc_id" not in updated and "document_id" in updated:
+            updated["doc_id"] = updated.pop("document_id")
+        if "source_filename" not in updated and "title" in updated:
+            updated["source_filename"] = updated.pop("title")
+        if "excerpt" not in updated and "snippet" in updated:
+            updated["excerpt"] = updated.pop("snippet")
+        if "chunk_id" not in updated and "chunk_index" in updated:
+            doc_ref = updated.get("doc_id", "doc")
+            idx = updated.pop("chunk_index")
+            updated["chunk_id"] = f"{doc_ref}::chunk_{int(idx):04d}"
+        return updated
 
     @field_validator("department")
     @classmethod
     def validate_citation_department(cls, value: str) -> str:
         return normalize_department(value)
+
+
+class QueryResponse(BaseModel):
+    """Grounded RAG query response containing verified citations."""
+
+    model_config = ConfigDict(frozen=True)
+
+    answer: str = Field(..., min_length=1)
+    citations: list[Citation] = Field(default_factory=list)
+    retrieved_count: int = Field(..., ge=0)
+
+
+class TokenRequest(BaseModel):
+    """Development/test-only token issuance request payload."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    user_id: str = Field(..., min_length=1, max_length=128)
+    email: str = Field(..., min_length=3, max_length=254)
+    tenant_id: str = Field(..., min_length=1, max_length=128)
+    role: UserRole
+    departments: list[str] = Field(default_factory=list)
+
+    @field_validator("user_id")
+    @classmethod
+    def validate_token_user_id(cls, value: str) -> str:
+        return _validate_identifier(value, "user_id")
+
+    @field_validator("tenant_id")
+    @classmethod
+    def validate_token_tenant_id(cls, value: str) -> str:
+        return _validate_identifier(value, "tenant_id")
+
+    @field_validator("email")
+    @classmethod
+    def validate_token_email(cls, value: str) -> str:
+        stripped = value.strip()
+        if not _EMAIL_RE.match(stripped):
+            raise ValueError("email must be a valid email address.")
+        return stripped.lower()
+
+    @field_validator("departments", mode="before")
+    @classmethod
+    def validate_token_departments(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError("departments must be a list of strings.")
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for item in value:
+            dept = normalize_department(item)
+            if dept in seen:
+                raise ValueError(f"Duplicate department entry: '{dept}'.")
+            seen.add(dept)
+            normalized.append(dept)
+        return normalized
+
+
+class DeleteDocumentResponse(BaseModel):
+    """Response returned after deleting a document."""
+
+    model_config = ConfigDict(frozen=True)
+
+    doc_id: str = Field(..., min_length=1)
+    deleted_chunks: int = Field(..., ge=1)
+    status: str = Field(default="deleted")

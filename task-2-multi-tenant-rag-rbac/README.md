@@ -5,6 +5,7 @@ Enterprise-grade Retrieval-Augmented Generation (RAG) system with strict multi-t
 This module implements:
 - **Phase 2:** Security Foundation (`config.py`, `models.py`, `security.py`)
 - **Phase 3:** Multi-Tenant Document Ingestion & Vector Pipeline (`chunking.py`, `embeddings.py`, `vector_store.py`, `ingestion.py`)
+- **Phase 4:** RAG Generation, Citation Verification & FastAPI Service (`rag_service.py`, `main.py`)
 
 ---
 
@@ -18,6 +19,9 @@ flowchart LR
     Chunk --> Embed["embeddings.py (EmbeddingProvider)"]
     Embed --> Store["vector_store.py (TenantVectorStore)"]
     Auth -->|"AuthContext"| Store
+    Store -->|"Authorized SearchResult[]"| RAG["rag_service.py (RAGService)"]
+    RAG -->|"Grounded Prompt"| LLM["LLMProvider (Local / Gemini)"]
+    LLM -->|"Answer + [chunk_id]"| Verify["verify_citations()"]
 ```
 
 Authorization is enforced across three independent boundaries:
@@ -135,8 +139,57 @@ All tests run completely offline using generated RSA keys and `DeterministicLoca
 
 ---
 
-## 12. Known Limitations
+## 12. Phase 4: RAG Pipeline, Citation Verification & FastAPI Endpoints
 
-- `TenantVectorStore` is in-memory and non-persistent; data is lost on process restart (persistent vector DB integration is planned for a future phase).
-- `GeminiEmbeddingProvider` requires `google-genai` (optional live dependency) and valid `GEMINI_API_KEY` at runtime.
-- Token revocation (`jti` blocklist) and JWKS key rotation are not yet implemented.
+### RAG Retrieval & Generation Flow
+1. `RAGService.answer_query()` validates query permissions and embeds the query.
+2. `TenantVectorStore.search()` filters strictly by `user.tenant_id` and `user.departments` (unless `tenant_admin`) **before** cosine similarity scoring.
+3. If no authorized chunks are retrieved, a safe no-context response is returned (`retrieved_count=0`, `citations=[]`) without calling the LLM.
+4. Otherwise, the LLM generates an answer grounded in the retrieved chunks and cites `[chunk_id]`.
+5. `verify_citations()` validates every `[chunk_id]` token exclusively against the current request's retrieved `SearchResult`s, rejecting fabricated, cross-tenant, unauthorized-department, or missing citations (`CitationVerificationError` -> HTTP `502`).
+
+### FastAPI Endpoints (`src/main.py`)
+- `GET /health` — Unauthenticated liveness check (`{"status": "ok"}`).
+- `POST /auth/token` — **Development/test only** (`ENVIRONMENT` in `development`, `test`); returns HTTP `403` in `staging` and `production`. Production deployments must use an external trusted Identity Provider (IdP).
+- `POST /documents/ingest` — Authenticated ingestion (`201 Created`). Tenant derived exclusively from `AuthContext`.
+- `DELETE /documents/{doc_id}` — Authenticated deletion (`200 OK`, or `404` if not found in caller's tenant).
+- `POST /query` — Authenticated RAG query with verified citations (`200 OK`, or `502` on citation/LLM failure).
+
+### Running the FastAPI Server
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn src.main:app --reload --port 8000
+```
+
+### Example `curl` Commands (Local Development)
+```bash
+# 1. Obtain a dev token
+TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
+  -H "Content-Type: application/json" \
+  -d '{"user_id":"u1","email":"u1@acme.com","tenant_id":"tenant_a","role":"dept_admin","departments":["engineering"]}' \
+  | python -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+# 2. Ingest a document
+curl -X POST http://localhost:8000/documents/ingest \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Runbook","content":"Rotate JWT keys every 90 days.","department":"engineering"}'
+
+# 3. Query
+curl -X POST http://localhost:8000/query \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"query":"How often should JWT keys be rotated?","department":"engineering"}'
+```
+
+### Gemini vs. Local Deterministic Providers
+- **Local Development / Tests:** `create_app()` defaults to `DeterministicLocalEmbedder` and `DeterministicLocalLLM` (offline, zero API keys required).
+- **Live Gemini:** `GeminiEmbeddingProvider` and `GeminiLLMProvider` lazily initialize `google.genai.Client` using `Settings.GEMINI_API_KEY` (requires installing the optional `google-genai` package).
+
+---
+
+## 13. Known Limitations & Production Considerations
+
+- `TenantVectorStore` is in-memory and non-persistent; data is lost on process restart (persistent vector DB integration is a future extension).
+- `GeminiEmbeddingProvider` and `GeminiLLMProvider` require `google-genai` (optional live dependency) and a valid `GEMINI_API_KEY` at runtime.
+- `POST /auth/token` is strictly for local dev/testing; production requires an external IdP with JWKS rotation and token revocation (`jti` blocklist).
+- No rate limiting or audit-log persistence is wired at the FastAPI middleware layer yet.
